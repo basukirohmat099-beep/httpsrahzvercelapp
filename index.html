@@ -1,0 +1,395 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#101116">
+<title>Hand Effects Camera</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101116;color:#f5f5f7;font-family:system-ui,Arial,sans-serif}
+header{max-width:960px;margin:auto;padding:18px 16px 10px}h1{font-size:25px;margin:0}header p{color:#aaaebb;font-size:13px;margin:5px 0}
+.stage{position:relative;width:min(100%,960px);aspect-ratio:4/3;margin:auto;background:#050608;overflow:hidden;border:1px solid #333;border-radius:16px}
+video,canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}video{transform:scaleX(-1)}canvas{pointer-events:none}
+#status{position:absolute;top:12px;left:12px;max-width:62%;padding:8px 12px;border-radius:20px;background:#0009;font-size:12px;z-index:2}
+#hud{position:absolute;top:12px;right:12px;padding:6px 10px;border-radius:14px;background:#0008;font:11px ui-monospace,Menlo,monospace;color:#9fe8ff;display:none;z-index:2}
+.controls{max-width:960px;margin:auto;padding:14px 16px 8px;display:flex;gap:9px;flex-wrap:wrap}
+button{border:0;border-radius:11px;padding:12px 16px;font-weight:700;background:#eee;color:#111;cursor:pointer}button.alt{background:#292b34;color:#fff}button:disabled{opacity:.45}
+.modes{max-width:960px;margin:auto;padding:0 16px 14px;display:flex;gap:8px;flex-wrap:wrap}
+.chip{padding:9px 13px;border-radius:999px;background:#1d1f27;color:#d8d9e2;border:1px solid #3a3d49;font-weight:600;font-size:13px}
+.chip.on{background:linear-gradient(135deg,#4f6bff,#ff4fa0);color:#fff;border-color:transparent}
+.help{max-width:928px;margin:0 auto 20px;padding:14px 16px;background:#20222b;border:1px solid #383a44;border-radius:14px}
+.help h2{font-size:15px;margin:0 0 8px}.help p{font-size:13px;color:#c7c8d0;line-height:1.45;margin:6px 0}
+@media(max-width:600px){.stage{aspect-ratio:3/4;border-radius:0;border-left:0;border-right:0}.help{margin:0 12px 20px}}
+</style>
+</head>
+<body>
+<header><h1>Hand Effects Camera</h1><p>Efek AR real-time mengikuti gerakan tangan melalui kamera.</p></header>
+<main class="stage" id="stage"><video id="video" playsinline muted autoplay></video><canvas id="canvas"></canvas><div id="status">Kamera belum aktif</div><div id="hud"></div></main>
+<div class="controls">
+<button id="start">Aktifkan Kamera</button><button class="alt" id="stop" disabled>Matikan Kamera</button><button class="alt" id="switch" disabled>Ganti Kamera</button>
+</div>
+<div class="modes" id="modes">
+<button class="chip on" data-mode="auto">Auto · Gestur</button>
+<button class="chip" data-mode="thunder">⚡ Badai Petir</button>
+<button class="chip" data-mode="love">♥ Flying Love</button>
+<button class="chip" data-mode="laser">✦ Laser Club</button>
+</div>
+<section class="help">
+<h2>Kontrol gerakan</h2>
+<p><b>Finger heart:</b> dekatkan ujung ibu jari dan telunjuk pada satu tangan (jari lain ditekuk) → <b>Flying Love</b> + ledakan hati dari ujung jari.</p>
+<p><b>Two-hand heart:</b> pertemukan ujung telunjuk dan ujung ibu jari kedua tangan → hati besar + ledakan hati raksasa.</p>
+<p><b>Jempol ke bawah:</b> arahkan ibu jari ke bawah → <b>Extreme Thunderstorm</b>: hujan berlapis, petir bercabang, listrik di jari.</p>
+<p><b>Rock / metal:</b> angkat telunjuk dan kelingking → <b>Cyberpunk Laser Club</b>: laser neon, scanning beam, equalizer.</p>
+<p><b>Garis neon tangan:</b> rangka tangan dengan glow, titik sendi, cincin berdenyut di ujung jari, scanner telapak, dan jejak gerakan. Warnanya berubah mengikuti efek aktif.</p>
+<p>Mode <b>Auto</b> memilih efek dari gestur. Pilih salah satu efek untuk menguncinya; gestur tetap memicu ledakan/kilatan. Kualitas partikel menyesuaikan kemampuan perangkat secara otomatis.</p>
+<p>Kamera hanya aktif setelah tombol ditekan dan izin kamera diberikan. Efek diproses di browser; koneksi internet diperlukan untuk memuat MediaPipe dari CDN.</p>
+</section>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+<script>
+'use strict';
+/* ====================== Utilitas ====================== */
+const $=s=>document.querySelector(s);
+const stage=$('#stage'),video=$('#video'),canvas=$('#canvas'),ctx=canvas.getContext('2d');
+const statusEl=$('#status'),hudEl=$('#hud'),startBtn=$('#start'),stopBtn=$('#stop'),switchBtn=$('#switch');
+const TAU=Math.PI*2;
+const clamp=(v,a,b)=>v<a?a:v>b?b:v,rand=(a,b)=>a+Math.random()*(b-a),pick=a=>a[(Math.random()*a.length)|0];
+const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+const ease=(rate,dt)=>1-Math.exp(-rate*dt);
+const HAND_LINKS=[[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+const FINGER_BONES=[[1,2],[2,3],[3,4],[5,6],[6,7],[7,8],[9,10],[10,11],[11,12],[13,14],[14,15],[15,16],[17,18],[18,19],[19,20]];
+const TIPS=[4,8,12,16,20];
+
+/* ====================== PerformanceManager ====================== */
+const PerformanceManager={fps:60,quality:1,low:0,high:0,lowEnd:false,
+ init(){const c=navigator.hardwareConcurrency||4,m=navigator.deviceMemory||4;this.lowEnd=c<=4||m<=2;this.quality=this.lowEnd?.65:.9},
+ update(raw){const inst=1/Math.max(raw,1e-3);this.fps+=(inst-this.fps)*.05;
+  if(this.fps<45){this.low+=raw;this.high=0;if(this.low>1){this.quality=Math.max(.4,this.quality-.08);this.low=0;Renderer.resize()}}
+  else if(this.fps>56){this.high+=raw;this.low=0;if(this.high>3){this.quality=Math.min(1,this.quality+.05);this.high=0;Renderer.resize()}}
+  else{this.low=0;this.high=0}},
+ get dpr(){return Math.min(devicePixelRatio||1,this.quality>.75?2:this.quality>.55?1.5:1.25)}};
+const PM=PerformanceManager;
+
+/* ====================== Renderer (ukuran canvas & pemetaan koordinat) ====================== */
+const Renderer={W:1,H:1,d:0,mw:1,mh:1,mx:0,my:0,mirror:true,
+ resize(){const r=canvas.getBoundingClientRect(),d=PM.dpr,W=Math.max(1,r.width),H=Math.max(1,r.height);
+  if(W===this.W&&H===this.H&&d===this.d)return;this.W=W;this.H=H;this.d=d;canvas.width=Math.round(W*d);canvas.height=Math.round(H*d);ctx.setTransform(d,0,0,d,0,0)},
+ updateMap(){const vw=video.videoWidth||1280,vh=video.videoHeight||720,s=Math.max(this.W/vw,this.H/vh);this.mw=vw*s;this.mh=vh*s;this.mx=(this.W-this.mw)/2;this.my=(this.H-this.mh)/2;this.mirror=CameraManager.mirror},
+ map(nx,ny,out){let x=this.mx+nx*this.mw;if(this.mirror)x=this.W-x;out.x=x;out.y=this.my+ny*this.mh}};
+const R=Renderer;
+
+/* ====================== Sprite pra-render (glow tanpa shadowBlur per frame) ====================== */
+function bake(size,pad,fn){const c=document.createElement('canvas');c.width=c.height=Math.ceil(size+pad*2);const g=c.getContext('2d');g.translate(c.width/2,c.height/2);fn(g,size);return{c,base:size,hw:c.width/2}}
+function heartPath(g,s){const k=s/60;g.beginPath();g.moveTo(0,26*k);g.bezierCurveTo(-40*k,2*k,-30*k,-36*k,0,-14*k);g.bezierCurveTo(30*k,-36*k,40*k,2*k,0,26*k);g.closePath()}
+function glowSprite(h,sat=100){return bake(32,0,(g,s)=>{const r=s/2,gr=g.createRadialGradient(0,0,0,0,0,r);gr.addColorStop(0,`hsla(${h},${sat}%,97%,1)`);gr.addColorStop(.2,`hsla(${h},${sat}%,75%,.9)`);gr.addColorStop(.45,`hsla(${h},${sat}%,60%,.35)`);gr.addColorStop(1,`hsla(${h},${sat}%,55%,0)`);g.fillStyle=gr;g.beginPath();g.arc(0,0,r,0,TAU);g.fill()})}
+function sparkleSprite(h,sat=100){return bake(40,4,(g,s)=>{const r=s/2,gl=g.createRadialGradient(0,0,0,0,0,r);gl.addColorStop(0,`hsla(${h},${sat}%,90%,.85)`);gl.addColorStop(1,`hsla(${h},${sat}%,70%,0)`);g.fillStyle=gl;g.beginPath();g.arc(0,0,r,0,TAU);g.fill();const q=s*.07;g.fillStyle='#fff';g.beginPath();g.moveTo(0,-r);g.quadraticCurveTo(q,-q,r,0);g.quadraticCurveTo(q,q,0,r);g.quadraticCurveTo(-q,q,-r,0);g.quadraticCurveTo(-q,-q,0,-r);g.fill()})}
+function starSprite(){return bake(40,14,(g,s)=>{g.shadowColor='#ff6fb8';g.shadowBlur=14;g.beginPath();for(let i=0;i<10;i++){const r=i%2?s*.22:s*.5,a=i*Math.PI/5-Math.PI/2;g.lineTo(Math.cos(a)*r,Math.sin(a)*r)}g.closePath();const gr=g.createLinearGradient(0,-s/2,0,s/2);gr.addColorStop(0,'#fff6d8');gr.addColorStop(1,'#ff9ccf');g.fillStyle=gr;g.fill()})}
+function heartSprite(c,glow,light){return bake(60,24,(g,s)=>{g.shadowColor=glow;g.shadowBlur=20;heartPath(g,s);const gr=g.createLinearGradient(-s*.3,-s*.45,s*.3,s*.4);gr.addColorStop(0,light);gr.addColorStop(1,c);g.fillStyle=gr;g.fill();g.shadowBlur=0;g.globalAlpha=.6;g.fillStyle='#fff';g.beginPath();g.ellipse(-s*.2,-s*.2,s*.1,s*.055,-.6,0,TAU);g.fill()})}
+const Sprites={init(){
+ this.hearts=[heartSprite('#ff2f7d','#ff3d8f','#ffb0cf'),heartSprite('#ff4f9a','#ff6aa9','#ffd6e7'),heartSprite('#e0309a','#ff2fc0','#ff9fd8'),heartSprite('#c13cff','#d65cff','#f0c2ff'),heartSprite('#ff6f91','#ff5f86','#ffe0e6')];
+ this.glow=[];for(let i=0;i<12;i++)this.glow.push(glowSprite(i*30));
+ this.white=glowSprite(0,0);
+ this.spark={pink:sparkleSprite(330),blue:sparkleSprite(205),gold:sparkleSprite(45),white:sparkleSprite(0,0)};
+ this.star=starSprite()},
+ glowH(h){return this.glow[Math.round((((h%360)+360)%360)/30)%12]}};
+function drawGlow(sp,x,y,size,a){if(a<=.01)return;const hw=size/sp.base*sp.hw;ctx.globalAlpha=a;ctx.drawImage(sp.c,x-hw,y-hw,hw*2,hw*2)}
+
+/* ====================== ParticleSystem (object pooling) ====================== */
+const ParticleSystem={max:2600,pool:[],n:0,
+ init(){for(let i=0;i<this.max;i++)this.pool.push({x:0,y:0,z:1,vx:0,vy:0,vz:0,ax:0,ay:0,drag:0,life:0,max:1,size:1,rot:0,vr:0,sprite:null,alpha:1,wob:0,wf:0,wp:0,add:true,fadeIn:.08})},
+ cap(){return Math.floor(this.max*PM.quality)},
+ spawn(){if(this.n>=this.cap())return null;const p=this.pool[this.n++];p.vx=p.vy=p.vz=p.ax=p.ay=p.drag=p.rot=p.vr=p.wob=0;p.z=1;p.alpha=1;p.add=true;p.fadeIn=.08;p.size=10;p.life=p.max=1;p.sprite=Sprites.white;return p},
+ update(dt){const W=R.W,H=R.H;for(let i=0;i<this.n;){const p=this.pool[i];p.life-=dt;
+   if(p.life>0){p.vx+=p.ax*dt;p.vy+=p.ay*dt;if(p.drag){const k=Math.exp(-p.drag*dt);p.vx*=k;p.vy*=k}
+    p.x+=p.vx*dt;if(p.wob)p.x+=Math.cos(p.wp+(p.max-p.life)*p.wf)*p.wob*dt;p.y+=p.vy*dt;p.z+=p.vz*dt;p.rot+=p.vr*dt;
+    if(p.z<.15||p.z>3.2||p.y<-180||p.y>H+220||p.x<-220||p.x>W+220)p.life=0}
+   if(p.life<=0){const last=this.pool[--this.n];this.pool[this.n]=p;this.pool[i]=last;continue}i++}},
+ draw(){const d=R.d;let mode='';ctx.save();
+  for(let i=0;i<this.n;i++){const p=this.pool[i],age=p.max-p.life,a=p.alpha*Math.min(1,age/p.fadeIn,p.life/(p.max*.35));if(a<=.01)continue;
+   const want=p.add?'lighter':'source-over';if(want!==mode){ctx.globalCompositeOperation=want;mode=want}
+   ctx.globalAlpha=a>1?1:a;const sp=p.sprite,s=p.size*p.z/sp.base,c=Math.cos(p.rot)*s*d,sn=Math.sin(p.rot)*s*d;
+   ctx.setTransform(c,sn,-sn,c,p.x*d,p.y*d);ctx.drawImage(sp.c,-sp.hw,-sp.hw)}
+  ctx.restore()},
+ clear(){this.n=0}};
+const PS=ParticleSystem;
+function sparkle(x,y,sprite){const p=PS.spawn();if(!p)return null;p.x=x;p.y=y;p.sprite=sprite;p.rot=rand(0,TAU);p.vr=rand(-3,3);return p}
+
+/* ====================== Rings (gelombang energi, pooled) ====================== */
+const Rings={pool:[],
+ init(){for(let i=0;i<48;i++)this.pool.push({on:false,x:0,y:0,r:0,v:0,life:0,max:1,h:0,w:2})},
+ spawn(x,y,r,v,life,h,w=2){for(const o of this.pool)if(!o.on){o.on=true;o.x=x;o.y=y;o.r=r;o.v=v;o.life=o.max=life;o.h=h;o.w=w;return}},
+ update(dt){for(const o of this.pool)if(o.on){o.life-=dt;if(o.life<=0){o.on=false;continue}o.r+=o.v*dt;o.v*=Math.exp(-1.6*dt)}},
+ draw(){ctx.save();ctx.globalCompositeOperation='lighter';for(const o of this.pool)if(o.on){const t=o.life/o.max;ctx.beginPath();ctx.arc(o.x,o.y,Math.max(1,o.r),0,TAU);ctx.strokeStyle=`hsla(${o.h},100%,62%,${.2*t})`;ctx.lineWidth=o.w*4*t+1;ctx.stroke();ctx.strokeStyle=`hsla(${o.h},100%,86%,${.85*t})`;ctx.lineWidth=o.w*t+.5;ctx.stroke()}ctx.restore()},
+ clear(){for(const o of this.pool)o.on=false}};
+
+/* ====================== CameraManager ====================== */
+const CameraManager={stream:null,facing:'user',get mirror(){return this.facing==='user'},
+ async start(){if(!window.isSecureContext)throw Object.assign(new Error('Halaman tidak dibuka lewat HTTPS/localhost ('+location.protocol+'//). Browser memblokir kamera di alamat ini.'),{name:'Insecure'});
+  if(!navigator.mediaDevices?.getUserMedia)throw Object.assign(new Error('Browser ini tidak mendukung kamera. Buka di Chrome terbaru.'),{name:'Unsupported'});
+  const w=PM.lowEnd?960:1280,h=PM.lowEnd?540:720;
+  try{this.stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:this.facing,width:{ideal:w},height:{ideal:h},frameRate:{ideal:30}}})}
+  catch(e){if(e.name==='NotAllowedError'||e.name==='SecurityError')throw e;
+   // Coba lagi dengan pengaturan paling sederhana (untuk kamera/HP yang tidak cocok dengan resolusi di atas).
+   this.stream=await navigator.mediaDevices.getUserMedia({audio:false,video:true})}
+  video.srcObject=this.stream;video.style.transform=this.mirror?'scaleX(-1)':'none';await video.play()},
+ stop(){if(this.stream){this.stream.getTracks().forEach(t=>t.stop());this.stream=null}video.srcObject=null}};
+
+/* ====================== LandmarkSmoothing (One Euro + prediksi + interpolasi) ====================== */
+class OneEuro{constructor(mc,b,dc){this.mc=mc;this.b=b;this.dc=dc;this.x=null;this.dx=0}
+ reset(){this.x=null;this.dx=0}
+ a(c,dt){const tau=1/(TAU*c);return 1/(1+tau/dt)}
+ f(v,dt){if(this.x===null){this.x=v;this.dx=0;return v}const d=(v-this.x)/dt;this.dx+=this.a(this.dc,dt)*(d-this.dx);this.x+=this.a(this.mc+this.b*Math.abs(this.dx),dt)*(v-this.x);return this.x}}
+class HandSlot{
+ constructor(id){this.id=id;this.filt=[];for(let i=0;i<21;i++)this.filt.push([new OneEuro(1.4,2.5,1),new OneEuro(1.4,2.5,1)]);
+  const F=()=>new Float32Array(21);this.fx=F();this.fy=F();this.fz=F();this.vx=F();this.vy=F();this.dx=F();this.dy=F();
+  this.screen=Array.from({length:21},()=>({x:0,y:0,z:0}));this.palm={x:0,y:0};
+  this.trails=TIPS.map(()=>Array.from({length:12},()=>({x:0,y:0})));this.reset()}
+ reset(){this.active=false;this.presence=0;this.lastSeen=-1e9;this.lastIngest=0;this.speed=0;this.hs=80;this.hasPalm=false;this.trailLen=0;this.trailHead=0;this.hue=null;this.rb=0;this.waveT=0;this.waveT2=0;this.waveT3=0;for(const f of this.filt){f[0].reset();f[1].reset()}}
+ ingest(lm,now){const fresh=!this.active||now-this.lastSeen>400,dt=Math.max((now-this.lastIngest)/1000,1/120);
+  for(let i=0;i<21;i++){const p=lm[i];if(fresh){this.filt[i][0].reset();this.filt[i][1].reset()}
+   const x=this.filt[i][0].f(p.x,dt),y=this.filt[i][1].f(p.y,dt);
+   if(fresh){this.vx[i]=0;this.vy[i]=0;this.dx[i]=x;this.dy[i]=y}
+   else{this.vx[i]+=(clamp((x-this.fx[i])/dt,-4,4)-this.vx[i])*.5;this.vy[i]+=(clamp((y-this.fy[i])/dt,-4,4)-this.vy[i])*.5}
+   this.fx[i]=x;this.fy[i]=y;this.fz[i]=p.z}
+  if(fresh){this.trailLen=0;this.hasPalm=false}
+  this.active=true;this.lastSeen=now;this.lastIngest=now}
+ frame(now,dt){if(!this.active)return;const since=(now-this.lastSeen)/1000,pred=since<.25?Math.min(since,.07)*.85:0,k=ease(32,dt);
+  for(let i=0;i<21;i++){this.dx[i]+=(this.fx[i]+this.vx[i]*pred-this.dx[i])*k;this.dy[i]+=(this.fy[i]+this.vy[i]*pred-this.dy[i])*k;R.map(this.dx[i],this.dy[i],this.screen[i]);this.screen[i].z=this.fz[i]}
+  const on=since<.35;this.presence+=((on?1:0)-this.presence)*ease(on?10:3.2,dt);
+  if(!on&&this.presence<.02){this.reset();return}
+  const s=this.screen;this.hs=Math.max(20,dist(s[0],s[9]));
+  const px=(s[0].x+s[5].x+s[9].x+s[13].x+s[17].x)/5,py=(s[0].y+s[5].y+s[9].y+s[13].y+s[17].y)/5;
+  if(this.hasPalm){const sp=Math.hypot(px-this.palm.x,py-this.palm.y)/Math.max(dt,1e-3);this.speed+=(sp-this.speed)*ease(10,dt)}
+  this.palm.x=px;this.palm.y=py;this.hasPalm=true;
+  this.trailHead=(this.trailHead+1)%12;for(let j=0;j<5;j++){const q=this.trails[j][this.trailHead];q.x=s[TIPS[j]].x;q.y=s[TIPS[j]].y}this.trailLen=Math.min(12,this.trailLen+1)}}
+const LandmarkSmoothing={slots:[new HandSlot(0),new HandSlot(1)],vis:[],fr:[],
+ ingest(list,now){const used=[false,false],assign=list.map(()=>-1),pairs=[];
+  list.forEach((lm,i)=>this.slots.forEach((s,j)=>{if(s.active)pairs.push({i,j,d:Math.hypot(lm[0].x-s.fx[0],lm[0].y-s.fy[0])})}));
+  pairs.sort((a,b)=>a.d-b.d);for(const p of pairs)if(assign[p.i]<0&&!used[p.j]&&p.d<.3){assign[p.i]=p.j;used[p.j]=true}
+  list.forEach((lm,i)=>{if(assign[i]<0){const j=used.indexOf(false);if(j<0)return;assign[i]=j;used[j]=true;this.slots[j].active=false}this.slots[assign[i]].ingest(lm,now)})},
+ frame(now,dt){for(const s of this.slots)s.frame(now,dt)},
+ visible(){this.vis.length=0;for(const s of this.slots)if(s.active&&s.presence>.05)this.vis.push(s);return this.vis},
+ fresh(now){this.fr.length=0;for(const s of this.slots)if(s.active&&now-s.lastSeen<200)this.fr.push(s);return this.fr},
+ reset(){for(const s of this.slots)s.reset()}};
+const LS=LandmarkSmoothing;
+
+/* ====================== HandTrackingManager (deteksi terpisah dari render) ====================== */
+const HandTrackingManager={hands:null,busy:false,gen:0,last:0,detectFps:0,
+ async init(){if(this.hands)return;if(typeof Hands==='undefined')throw new Error('MediaPipe gagal dimuat. Periksa koneksi internet.');
+  this.hands=new Hands({locateFile:f=>`https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`});
+  this.hands.setOptions({maxNumHands:2,modelComplexity:PM.lowEnd?0:1,minDetectionConfidence:.6,minTrackingConfidence:.55});
+  this.hands.onResults(r=>this.onResults(r));if(this.hands.initialize)await this.hands.initialize()},
+ start(){const g=++this.gen;const loop=async()=>{if(g!==this.gen)return;
+   if(video.readyState>=2&&!this.busy){this.busy=true;try{await this.hands.send({image:video})}catch(e){console.warn(e)}this.busy=false}
+   if(g!==this.gen)return;if(video.requestVideoFrameCallback)video.requestVideoFrameCallback(loop);else setTimeout(loop,33)};loop()},
+ stop(){this.gen++},
+ onResults(r){const now=performance.now(),dt=now-this.last;this.last=now;this.detectFps+=(1000/Math.max(dt,1)-this.detectFps)*.1;if(this.gen&&running)LS.ingest(r.multiHandLandmarks||[],now)}};
+const HT=HandTrackingManager;
+
+/* ====================== GestureRecognition (dengan debounce) ====================== */
+const GestureRecognition={stable:'none',raw:'none',cand:'none',candSince:0,focus:{x:0,y:0},focusHs:80,onChange:null,
+ ext(s,t,p){const w=s.screen[0];return dist(s.screen[t],w)>dist(s.screen[p],w)*1.12},
+ curl(s,t,p){const w=s.screen[0];return dist(s.screen[t],w)<dist(s.screen[p],w)*1.02},
+ thumbsDown(s){const p=s.screen,hs=s.hs,dy=p[4].y-p[2].y,dx=Math.abs(p[4].x-p[2].x);if(dy<.5*hs||dy<dx*1.1||p[4].y<p[5].y+.25*hs)return false;
+  let c=0;if(this.curl(s,8,6))c++;if(this.curl(s,12,10))c++;if(this.curl(s,16,14))c++;if(this.curl(s,20,18))c++;return c>=3},
+ rock(s){return this.ext(s,8,6)&&this.ext(s,20,18)&&this.curl(s,12,10)&&this.curl(s,16,14)},
+ heart(s){const p=s.screen;if(dist(p[4],p[8])>.38*s.hs)return false;let c=0;if(this.curl(s,12,10))c++;if(this.curl(s,16,14))c++;if(this.curl(s,20,18))c++;return c>=2},
+ setFocus(x,y,hs){this.focus.x=x;this.focus.y=y;this.focusHs=hs},
+ classify(f){
+  if(f.length>=2){const a=f[0].screen,b=f[1].screen,hs=(f[0].hs+f[1].hs)/2;
+   if(dist(a[8],b[8])<1.1*hs&&dist(a[4],b[4])<1.35*hs){this.setFocus((a[8].x+b[8].x+a[4].x+b[4].x)/4,(a[8].y+b[8].y+a[4].y+b[4].y)/4,hs);return'bigheart'}}
+  for(const s of f)if(this.thumbsDown(s)){this.setFocus(s.screen[4].x,s.screen[4].y,s.hs);return'rain'}
+  for(const s of f)if(this.rock(s)){this.setFocus(s.palm.x,s.palm.y,s.hs);return'rock'}
+  for(const s of f)if(this.heart(s)){const p=s.screen;this.setFocus((p[4].x+p[8].x)/2,(p[4].y+p[8].y)/2,s.hs);return'heart'}
+  return'none'},
+ update(now,f){const raw=this.classify(f);this.raw=raw;if(raw!==this.cand){this.cand=raw;this.candSince=now}
+  if(raw!==this.stable&&now-this.candSince>=(raw==='none'?600:140)){const prev=this.stable;this.stable=raw;this.onChange&&this.onChange(raw,prev)}},
+ reset(){this.stable=this.raw=this.cand='none'}};
+const GR=GestureRecognition;
+
+/* ====================== Efek 1: Extreme Thunderstorm ====================== */
+function boltPoints(x1,y1,x2,y2,rough,iters=5){let pts=[x1,y1,x2,y2],disp=Math.hypot(x2-x1,y2-y1)*rough;
+ for(let it=0;it<iters;it++){const np=[];for(let i=0;i<pts.length-2;i+=2){const ax=pts[i],ay=pts[i+1],bx=pts[i+2],by=pts[i+3],dx=bx-ax,dy=by-ay,l=Math.hypot(dx,dy)||1,o=(Math.random()-.5)*disp;np.push(ax,ay,(ax+bx)/2-dy/l*o,(ay+by)/2+dx/l*o)}np.push(pts[pts.length-2],pts[pts.length-1]);pts=np;disp*=.55}return pts}
+function jag(A,B,amp,seg){const dx=B.x-A.x,dy=B.y-A.y,l=Math.hypot(dx,dy)||1,nx=-dy/l,ny=dx/l;ctx.moveTo(A.x,A.y);for(let k=1;k<seg;k++){const t=k/seg,o=rand(-amp,amp);ctx.lineTo(A.x+dx*t+nx*o,A.y+dy*t+ny*o)}ctx.lineTo(B.x,B.y)}
+function strokeElectric(a){ctx.strokeStyle=`rgba(60,140,255,${.16*a})`;ctx.lineWidth=9;ctx.stroke();ctx.strokeStyle=`rgba(120,190,255,${.45*a})`;ctx.lineWidth=3.5;ctx.stroke();ctx.strokeStyle=`rgba(235,245,255,${.95*a})`;ctx.lineWidth=1.3;ctx.stroke()}
+const Rain={wind:.3,splash:[],layers:[{n:90,len:12,spd:650,w:1,a:.25},{n:110,len:22,spd:1050,w:1.3,a:.35},{n:60,len:38,spd:1600,w:2,a:.5}],
+ init(){for(const l of this.layers){l.d=[];for(let i=0;i<l.n;i++)l.d.push({x:Math.random()*1.3-.3,y:Math.random()})}for(let i=0;i<16;i++)this.splash.push({x:0,y:0,t:1})},
+ update(dt){const W=R.W,H=R.H;for(let li=0;li<3;li++){const l=this.layers[li],vy=l.spd*dt/H,vx=l.spd*this.wind*dt/W,n=Math.ceil(l.n*PM.quality);
+   for(let i=0;i<n;i++){const d=l.d[i];d.y+=vy;d.x+=vx;if(d.y>1.05){if(li===2&&Math.random()<.5)this.addSplash(d.x*W);d.y=-rand(0,.2);d.x=Math.random()*1.3-.3}}}
+  for(const s of this.splash)if(s.t<1)s.t+=dt*2.2},
+ addSplash(x){for(const s of this.splash)if(s.t>=1){s.x=x;s.y=R.H*rand(.86,.98);s.t=0;return}},
+ draw(from,to,L){const W=R.W,H=R.H,nl=Math.hypot(this.wind,1),ux=this.wind/nl,uy=1/nl;ctx.save();ctx.lineCap='round';
+  for(let li=from;li<to;li++){const l=this.layers[li],n=Math.ceil(l.n*PM.quality);ctx.beginPath();for(let i=0;i<n;i++){const d=l.d[i],x=d.x*W,y=d.y*H;ctx.moveTo(x,y);ctx.lineTo(x-ux*l.len,y-uy*l.len)}ctx.strokeStyle=`rgba(170,205,255,${l.a*L})`;ctx.lineWidth=l.w;ctx.stroke()}
+  if(to===3){ctx.lineWidth=1.2;for(const s of this.splash)if(s.t<1){ctx.strokeStyle=`rgba(170,210,255,${(1-s.t)*.5*L})`;ctx.beginPath();ctx.ellipse(s.x,s.y,4+s.t*20,1+s.t*4,0,0,TAU);ctx.stroke()}}
+  ctx.restore()}};
+const Thunder={level:0,bolts:[],flash:0,boltT:.4,acc:0,
+ reset(){this.bolts.length=0;this.flash=0},
+ build(b){const main=boltPoints(b.x1,b.y1,b.x2,b.y2,.22);b.paths.length=0;b.widths.length=0;b.paths.push(main);b.widths.push(b.w);
+  const n=main.length/2,len=Math.hypot(b.x2-b.x1,b.y2-b.y1),ang=Math.atan2(b.y2-b.y1,b.x2-b.x1);
+  for(const q of b.bp){const i=2*Math.floor(n*q.t),bx=main[i],by=main[i+1],a=ang+q.a,l=len*q.l;b.paths.push(boltPoints(bx,by,bx+Math.cos(a)*l,by+Math.sin(a)*l,.3,4));b.widths.push(b.w*.5)}},
+ addBolt(x1,y1,x2,y2,w,br){if(this.bolts.length>=12)this.bolts.shift();const b={x1,y1,x2,y2,w,paths:[],widths:[],bp:[],jit:.05,life:0,max:0};
+  for(let k=0;k<br;k++)b.bp.push({t:rand(.2,.75),a:rand(.35,.95)*(Math.random()<.5?-1:1),l:rand(.15,.38)});this.build(b);b.life=b.max=rand(.2,.4);this.bolts.push(b)},
+ target(vis){if(vis.length){const s=pick(vis);return s.screen[pick(TIPS)]}return{x:rand(.2,.8)*R.W,y:rand(.5,.9)*R.H}},
+ skyBolt(vis,big){const t=this.target(vis),sx=t.x+rand(-.25,.25)*R.W;this.addBolt(sx,-10,t.x,t.y,big?1.4:1,big?3:2);
+  Rings.spawn(t.x,t.y,5,big?420:260,.55,210,2.5);for(let i=0;i<(big?18:8);i++){const p=sparkle(t.x,t.y,Sprites.spark.blue);if(!p)break;const a=rand(0,TAU),sp=rand(120,420);p.vx=Math.cos(a)*sp;p.vy=Math.sin(a)*sp;p.ay=300;p.drag=2;p.size=rand(6,14);p.life=p.max=rand(.3,.6)}
+  if(big)this.flash=Math.max(this.flash,.55)},
+ activate(vis){this.flash=.9;for(let i=0;i<3;i++)this.skyBolt(vis,true)},
+ trigger(vis){this.flash=Math.max(this.flash,.7);this.skyBolt(vis,true);this.skyBolt(vis,false)},
+ update(dt,vis){this.flash*=Math.exp(-dt*7);
+  for(let i=this.bolts.length-1;i>=0;i--){const b=this.bolts[i];b.life-=dt;if(b.life<=0){this.bolts.splice(i,1);continue}b.jit-=dt;if(b.jit<=0){b.jit=.05;this.build(b)}}
+  if(this.level<.03)return;const L=this.level,q=PM.quality;Rain.update(dt);
+  this.boltT-=dt*L;if(this.boltT<=0){this.boltT=rand(.25,.85);const r=Math.random();
+   if(vis.length>=2&&r<.3){const a=vis[0].screen[8],b=vis[1].screen[8];this.addBolt(a.x,a.y,b.x,b.y,.8,1)}
+   else if(vis.length&&r<.6){const s=pick(vis),t=s.screen[pick(TIPS)],a=rand(0,TAU),l=s.hs*rand(.8,1.8);this.addBolt(t.x,t.y,t.x+Math.cos(a)*l,t.y+Math.sin(a)*l,.7,1)}
+   else this.skyBolt(vis,Math.random()<.45)}
+  if(Math.random()<dt*.3*L)this.flash=Math.max(this.flash,.4);
+  for(const s of vis){this.acc+=dt*L*q*(55+s.speed*.06);
+   while(this.acc>=1){this.acc--;const t=s.screen[pick(TIPS)],p=sparkle(t.x,t.y,Math.random()<.5?Sprites.spark.blue:Sprites.glowH(210));if(!p)break;const a=rand(0,TAU),sp=rand(60,280);p.vx=Math.cos(a)*sp;p.vy=Math.sin(a)*sp-40;p.ay=380;p.drag=2.5;p.life=p.max=rand(.25,.65);p.size=rand(5,13);p.vr=rand(-8,8)}
+   s.waveT-=dt;if(s.waveT<=0){const fast=s.speed>700;s.waveT=fast?.15:.5;Rings.spawn(s.palm.x,s.palm.y,s.hs*.4,s.hs*(fast?4:2.6),.8,205,2.2)}}},
+ drawBack(){const L=this.level,W=R.W,H=R.H;ctx.save();ctx.globalAlpha=L;const g=ctx.createLinearGradient(0,0,0,H);g.addColorStop(0,'rgba(5,20,70,.55)');g.addColorStop(1,'rgba(0,15,45,.35)');ctx.fillStyle=g;ctx.fillRect(0,0,W,H);
+  ctx.globalCompositeOperation='lighter';ctx.fillStyle='rgba(25,70,190,.10)';ctx.fillRect(0,0,W,H);ctx.restore();Rain.draw(0,2,L)},
+ drawFront(vis){const L=this.level;ctx.save();ctx.globalCompositeOperation='lighter';ctx.lineCap='round';ctx.lineJoin='round';
+  if(L>.03)for(const s of vis){const p=s.screen;ctx.beginPath();for(const[a,b]of FINGER_BONES)jag(p[a],p[b],s.hs*.06,4);for(let k=0;k<4;k++)if(Math.random()<.2)jag(p[TIPS[k]],p[TIPS[k+1]],s.hs*.12,6);strokeElectric(L*s.presence)}
+  for(const b of this.bolts){const a=Math.min(1,b.life/b.max*1.8)*(Math.random()<.22?.4:1)*Math.max(.35,L);
+   for(let j=0;j<b.paths.length;j++){const pts=b.paths[j],w=b.widths[j];ctx.beginPath();ctx.moveTo(pts[0],pts[1]);for(let i=2;i<pts.length;i+=2)ctx.lineTo(pts[i],pts[i+1]);
+    ctx.strokeStyle=`rgba(70,130,255,${.14*a})`;ctx.lineWidth=16*w;ctx.stroke();ctx.strokeStyle=`rgba(130,190,255,${.4*a})`;ctx.lineWidth=5*w;ctx.stroke();ctx.strokeStyle=`rgba(240,248,255,${a})`;ctx.lineWidth=1.7*w;ctx.stroke()}}
+  ctx.restore();if(L>.03)Rain.draw(2,3,L);
+  if(this.flash>.01){ctx.save();ctx.globalCompositeOperation='lighter';ctx.fillStyle=`rgba(170,205,255,${this.flash*.45*Math.max(L,.3)})`;ctx.fillRect(0,0,R.W,R.H);ctx.restore()}}};
+
+/* ====================== Efek 2: Flying Love ====================== */
+const Love={level:0,bigT:0,acc:{bottom:0,body:0,amb:0,hand:0,trail:0,pinch:0},
+ heart(x,y){const p=PS.spawn();if(!p)return null;p.x=x;p.y=y;p.sprite=pick(Sprites.hearts);p.add=false;p.rot=rand(-.5,.5);p.vr=rand(-1.2,1.2);p.wob=rand(15,60);p.wf=rand(1,3.2);p.wp=rand(0,TAU);p.z=rand(.4,1.5);p.vz=Math.random()<.35?rand(.12,.4):rand(-.2,.05);p.alpha=rand(.78,1);return p},
+ burst(x,y,n,power){Rings.spawn(x,y,10,620*power,.9,330,3);Rings.spawn(x,y,5,380*power,1.1,300,2);
+  for(let i=0;i<n;i++){const p=this.heart(x,y);if(!p)break;const a=rand(0,TAU),sp=rand(120,680)*power;p.vx=Math.cos(a)*sp;p.vy=Math.sin(a)*sp-140;p.drag=1.3;p.ay=-35;p.life=p.max=rand(1.6,3.4);p.size=rand(10,32);p.vr=rand(-4,4);p.wob=rand(10,40);p.fadeIn=.03}
+  for(let i=0;i<n*.45;i++){const p=sparkle(x,y,Math.random()<.7?Sprites.spark.pink:Sprites.star);if(!p)break;const a=rand(0,TAU),sp=rand(150,800)*power;p.vx=Math.cos(a)*sp;p.vy=Math.sin(a)*sp;p.drag=2;p.size=rand(8,18);p.life=p.max=rand(.6,1.4)}},
+ trigger(){const big=GR.stable==='bigheart'||GR.raw==='bigheart';this.burst(GR.focus.x,GR.focus.y,big?220:140,big?1.35:1)},
+ activate(vis){if(GR.stable==='heart'||GR.stable==='bigheart')this.trigger();else{const s=vis[0];this.burst(s?s.palm.x:R.W/2,s?s.palm.y:R.H/2,80,1)}},
+ update(dt,vis){if(this.level<.02)return;const L=this.level,q=PM.quality,W=R.W,H=R.H,A=this.acc;
+  A.bottom+=dt*85*L*q;while(A.bottom>=1){A.bottom--;const p=this.heart(rand(0,W),H+rand(10,40));if(!p)break;p.vx=rand(-25,25);p.vy=-rand(55,190);p.life=p.max=rand(4,7.5);p.size=rand(8,26);p.fadeIn=.4}
+  A.body+=dt*30*L*q;while(A.body>=1){A.body--;const p=this.heart(W*rand(.28,.72),H*rand(.5,.95));if(!p)break;p.vx=rand(-30,30);p.vy=-rand(40,120);p.life=p.max=rand(3,5);p.size=rand(6,18);p.fadeIn=.5}
+  A.amb+=dt*45*L*q;while(A.amb>=1){A.amb--;const p=sparkle(rand(0,W),rand(0,H),Math.random()<.75?Sprites.spark.pink:Sprites.star);if(!p)break;p.vy=-rand(10,40);p.life=p.max=rand(.6,1.4);p.size=rand(6,16);p.fadeIn=.25}
+  this.bigT-=dt*L;if(this.bigT<=0){this.bigT=rand(.7,1.5);const p=this.heart(rand(.1,.9)*W,H+60);if(p){p.size=rand(55,110);p.vy=-rand(45,90);p.vx=rand(-15,15);p.life=p.max=rand(6,9);p.vz=rand(-.05,.12);p.z=rand(.8,1.2);p.vr=rand(-.4,.4);p.fadeIn=.8;p.alpha=.9}}
+  for(const s of vis){A.hand+=dt*40*L*q*s.presence;while(A.hand>=1){A.hand--;const a=rand(0,TAU),r=s.hs*rand(.3,1.3),p=this.heart(s.palm.x+Math.cos(a)*r,s.palm.y+Math.sin(a)*r);if(!p)break;p.vx=rand(-40,40);p.vy=-rand(80,230);p.life=p.max=rand(1.8,3.5);p.size=rand(7,20);p.fadeIn=.15}
+   if(s.speed>220){A.trail+=dt*s.speed*.12*q*L;while(A.trail>=1){A.trail--;const t=s.screen[pick(TIPS)],p=sparkle(t.x,t.y,Math.random()<.6?Sprites.spark.pink:Sprites.glowH(330));if(!p)break;p.vx=rand(-30,30);p.vy=rand(-60,10);p.drag=1.5;p.life=p.max=rand(.5,.9);p.size=rand(6,14)}}
+   s.waveT2-=dt;if(s.waveT2<=0){s.waveT2=.75;Rings.spawn(s.palm.x,s.palm.y,s.hs*.5,s.hs*2.2,1,330,2)}}
+  if(GR.raw==='heart'||GR.raw==='bigheart'){A.pinch+=dt*35*q;while(A.pinch>=1){A.pinch--;const p=this.heart(GR.focus.x+rand(-12,12),GR.focus.y);if(!p)break;p.vx=rand(-60,60);p.vy=-rand(150,320);p.drag=.6;p.life=p.max=rand(1.5,2.6);p.size=rand(9,22)}}},
+ drawBack(){const L=this.level,W=R.W,H=R.H;ctx.save();ctx.globalAlpha=L;const g=ctx.createLinearGradient(0,0,0,H);g.addColorStop(0,'rgba(60,0,40,.22)');g.addColorStop(1,'rgba(120,10,70,.32)');ctx.fillStyle=g;ctx.fillRect(0,0,W,H);
+  ctx.globalCompositeOperation='lighter';const rg=ctx.createRadialGradient(W/2,H*1.05,10,W/2,H*1.05,Math.max(W,H)*.8);rg.addColorStop(0,'rgba(255,60,160,.28)');rg.addColorStop(1,'rgba(255,60,160,0)');ctx.fillStyle=rg;ctx.fillRect(0,0,W,H);ctx.restore()},
+ drawFront(vis,now){const L=this.level;ctx.save();ctx.globalCompositeOperation='lighter';ctx.lineCap='round';
+  for(const s of vis){const a=L*s.presence,c=s.palm,r=s.hs*1.25+Math.sin(now/180)*s.hs*.08;ctx.beginPath();ctx.arc(c.x,c.y,r,0,TAU);ctx.strokeStyle=`rgba(255,90,170,${.2*a})`;ctx.lineWidth=8;ctx.stroke();ctx.strokeStyle=`rgba(255,170,215,${.75*a})`;ctx.lineWidth=1.6;ctx.stroke();
+   ctx.setLineDash([4,10]);ctx.beginPath();ctx.arc(c.x,c.y,r+10,now/600,now/600+TAU*.7);ctx.stroke();ctx.beginPath();ctx.arc(c.x,c.y,Math.max(4,r-9),-now/450,-now/450+TAU*.45);ctx.stroke();ctx.setLineDash([])}
+  ctx.restore();
+  const g=GR.raw;if(g==='heart'||g==='bigheart'){const f=GR.focus,big=g==='bigheart',size=(big?GR.focusHs*2.4:GR.focusHs*.9)*(1+Math.sin(now/130)*.08),cy=f.y-(big?size*.3:size*.55);
+   ctx.save();const hs=Sprites.hearts[0],k=size/hs.base*hs.hw;ctx.globalAlpha=Math.min(1,L+.3);ctx.drawImage(hs.c,f.x-k,cy-k,k*2,k*2);
+   const n=big?6:3;for(let i=0;i<n;i++){const a=now/420+i*TAU/n,m=Sprites.hearts[(i+1)%5],mk=size*.22/m.base*m.hw;ctx.drawImage(m.c,f.x+Math.cos(a)*size*.7-mk,cy+Math.sin(a)*size*.4-mk,mk*2,mk*2)}ctx.restore()}}};
+
+/* ====================== Efek 3: Cyberpunk Laser Club ====================== */
+const Laser={level:0,t:0,beams:[],acc:0,pulse:0,HUES:[185,310,275,130,52,0],
+ init(){const srcs=[0,.25,.5,.75,1];for(let i=0;i<14;i++)this.beams.push({sx:srcs[i%5],sy:i%2?-.02:0,base:Math.PI/2+rand(-.7,.7),amp:rand(.35,.85),spd:rand(.35,1.3)*(Math.random()<.5?-1:1),ph:rand(0,TAU),h:this.HUES[i%6],w:rand(.8,1.8),front:i%3===0,flick:rand(0,TAU),x:0,y:0,ex:0,ey:0,a:1,on:true})},
+ beam(x,y,ex,ey,h,w,a){if(a<=.01)return;ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(ex,ey);
+  if(PM.quality>.65){ctx.strokeStyle=`hsla(${h},100%,60%,${.06*a})`;ctx.lineWidth=26*w;ctx.stroke()}
+  ctx.strokeStyle=`hsla(${h},100%,60%,${.16*a})`;ctx.lineWidth=9*w;ctx.stroke();ctx.strokeStyle=`hsla(${h},100%,65%,${.55*a})`;ctx.lineWidth=3*w;ctx.stroke();ctx.strokeStyle=`hsla(${h},100%,92%,${.95*a})`;ctx.lineWidth=1.1*w;ctx.stroke()},
+ trigger(){this.pulse=1;const f=GR.focus;for(let k=0;k<6;k++)Rings.spawn(f.x,f.y,5,250+k*90,1,this.HUES[k],2);
+  for(let i=0;i<50;i++){const p=sparkle(f.x,f.y,Sprites.glowH(pick(this.HUES)));if(!p)break;const a=rand(0,TAU),sp=rand(200,800);p.vx=Math.cos(a)*sp;p.vy=Math.sin(a)*sp;p.drag=2.2;p.size=rand(6,14);p.life=p.max=rand(.5,1)}},
+ activate(){this.trigger()},
+ update(dt,vis){this.t+=dt;this.pulse*=Math.exp(-dt*3);if(this.level<.02)return;const L=this.level,W=R.W,H=R.H,t=this.t,diag=Math.hypot(W,H),q=PM.quality,hand=vis[0]?vis[0].palm:null;
+  for(const b of this.beams){b.x=b.sx*W;b.y=b.sy*H;let ang=b.base+Math.sin(t*b.spd+b.ph)*b.amp;
+   if(hand){const ta=Math.atan2(hand.y-b.y,hand.x-b.x)+Math.sin(t*b.spd*1.7+b.ph)*b.amp*.45;ang=ang*.45+ta*.55}
+   b.ex=b.x+Math.cos(ang)*diag*1.3;b.ey=b.y+Math.sin(ang)*diag*1.3;b.a=.6+.4*Math.sin(t*6+b.flick);b.on=Math.sin(t*b.spd*2.3+b.flick)>-.55}
+  this.acc+=dt*90*L*q;while(this.acc>=1){this.acc--;const b=pick(this.beams);if(!b.on)continue;const dx=b.ex-b.x,dy=b.ey-b.y,l=Math.hypot(dx,dy),t0=rand(0,.4),p=sparkle(b.x+dx*t0,b.y+dy*t0,Sprites.glowH(b.h));if(!p)break;const sp=rand(350,900);p.vx=dx/l*sp;p.vy=dy/l*sp;p.size=rand(5,11);p.life=p.max=rand(.5,1.1)}
+  vis.forEach((s,idx)=>{s.waveT3-=dt;if(s.waveT3<=0){s.waveT3=.45;Rings.spawn(s.palm.x,s.palm.y,s.hs*.4,s.hs*3,.9,(t*90)%360,2)}
+   if(Math.random()<dt*25*q*L){const k=(Math.random()*7)|0,ang=t*.9*(idx?-1:1)+k*TAU/7,p=sparkle(s.palm.x,s.palm.y,Sprites.glowH(this.HUES[k%6]));if(p){const sp=rand(300,700);p.vx=Math.cos(ang)*sp;p.vy=Math.sin(ang)*sp;p.size=rand(6,12);p.life=p.max=rand(.6,1)}}})},
+ drawBack(){const L=this.level,W=R.W,H=R.H,t=this.t;ctx.save();ctx.globalAlpha=L;ctx.fillStyle='rgba(6,0,20,.48)';ctx.fillRect(0,0,W,H);ctx.globalCompositeOperation='lighter';
+  const tg=ctx.createRadialGradient(W/2,-H*.15,10,W/2,-H*.15,H*.9);tg.addColorStop(0,'rgba(150,50,255,.30)');tg.addColorStop(1,'rgba(150,50,255,0)');ctx.fillStyle=tg;ctx.fillRect(0,0,W,H);
+  const hz=H*.7,vx=W/2,vy=H*.52,tt=(hz-vy)/(H-vy);ctx.lineWidth=1;ctx.strokeStyle='rgba(255,60,220,.22)';ctx.beginPath();
+  for(let i=-10;i<=10;i++){const bx=W/2+i*W*.16;ctx.moveTo(vx+(bx-vx)*tt,hz);ctx.lineTo(bx,H)}
+  for(let k=0;k<9;k++){const f=((k+t*1.1)%9)/9,y=hz+(H-hz)*f*f;ctx.moveTo(0,y);ctx.lineTo(W,y)}ctx.stroke();ctx.globalAlpha=1;ctx.lineCap='round';
+  for(const b of this.beams)if(!b.front&&b.on)this.beam(b.x,b.y,b.ex,b.ey,b.h,b.w,b.a*L);
+  const sy=((t*.42)%1)*H,sg=ctx.createLinearGradient(0,sy-50,0,sy+50);sg.addColorStop(0,'rgba(0,240,255,0)');sg.addColorStop(.5,`rgba(0,240,255,${.16*L})`);sg.addColorStop(1,'rgba(0,240,255,0)');ctx.fillStyle=sg;ctx.fillRect(0,sy-50,W,100);ctx.fillStyle=`rgba(180,255,255,${.55*L})`;ctx.fillRect(0,sy-.75,W,1.5);
+  ctx.restore()},
+ drawFront(vis){const L=this.level,W=R.W,H=R.H,t=this.t,diag=Math.hypot(W,H);ctx.save();ctx.globalCompositeOperation='lighter';ctx.lineCap='round';
+  for(const b of this.beams)if(b.front&&b.on)this.beam(b.x,b.y,b.ex,b.ey,b.h,b.w,b.a*L);
+  vis.forEach((s,idx)=>{const a=L*s.presence,c=s.palm,dir=idx?-1:1;
+   for(let k=0;k<7;k++){const ang=t*.9*dir+k*TAU/7;this.beam(c.x,c.y,c.x+Math.cos(ang)*diag,c.y+Math.sin(ang)*diag,this.HUES[k%6],.8,a*(.45+.35*Math.sin(t*4+k)))}
+   for(let i=0;i<3;i++){const r=s.hs*(1.05+i*.45)*(1+this.pulse*.4),h=(t*80+i*100)%360;ctx.setLineDash([r*.32,r*.2]);ctx.lineDashOffset=t*(i%2?-90:120);ctx.beginPath();ctx.arc(c.x,c.y,r,0,TAU);ctx.strokeStyle=`hsla(${h},100%,60%,${.18*a})`;ctx.lineWidth=7;ctx.stroke();ctx.strokeStyle=`hsla(${h},100%,80%,${.85*a})`;ctx.lineWidth=1.8;ctx.stroke()}
+   ctx.setLineDash([])});
+  const n=28,bw=W/n;for(let i=0;i<n;i++){const v=.2+.8*Math.abs(Math.sin(t*3.1+i*.55)*Math.sin(t*1.7+i*.23))+this.pulse*.4,bh=v*H*.15,h=(i/n*300+t*50)%360;ctx.fillStyle=`hsla(${h},100%,58%,${.5*L})`;ctx.fillRect(i*bw+bw*.15,H-bh,bw*.7,bh);ctx.fillStyle=`hsla(${h},100%,85%,${.9*L})`;ctx.fillRect(i*bw+bw*.15,H-bh-3,bw*.7,2)}
+  ctx.restore()}};
+
+/* ====================== HandSkeletonRenderer ====================== */
+const HandSkeletonRenderer={
+ targetHue(s,dom,now){if(dom==='thunder')return 205;if(dom==='love')return 335;if(dom==='laser')return(now/12+s.id*120)%360;return s.id?315:185},
+ draw(vis,now,dt,dom){ctx.save();ctx.globalCompositeOperation='lighter';ctx.lineCap='round';ctx.lineJoin='round';
+  for(const s of vis){const th=this.targetHue(s,dom,now);if(s.hue===null)s.hue=th;else{let d=((th-s.hue+540)%360)-180;s.hue+=d*ease(6,dt)}
+   s.rb+=((dom==='laser'?1:0)-s.rb)*ease(4,dt);const p=s.screen,a=s.presence,k=clamp(s.hs/75,.55,1.9),h=s.hue,rb=s.rb;
+   if(rb<.03){ctx.beginPath();for(const[A,B]of HAND_LINKS){ctx.moveTo(p[A].x,p[A].y);ctx.lineTo(p[B].x,p[B].y)}
+    ctx.strokeStyle=`hsla(${h},100%,60%,${.16*a})`;ctx.lineWidth=11*k;ctx.stroke();ctx.strokeStyle=`hsla(${h},100%,66%,${.4*a})`;ctx.lineWidth=4.5*k;ctx.stroke();ctx.strokeStyle=`hsla(${h},100%,90%,${.95*a})`;ctx.lineWidth=1.8*k;ctx.stroke()}
+   else for(let i=0;i<HAND_LINKS.length;i++){const[A,B]=HAND_LINKS[i],hh=h+rb*i*14;ctx.beginPath();ctx.moveTo(p[A].x,p[A].y);ctx.lineTo(p[B].x,p[B].y);
+    ctx.strokeStyle=`hsla(${hh},100%,60%,${.16*a})`;ctx.lineWidth=11*k;ctx.stroke();ctx.strokeStyle=`hsla(${hh},100%,66%,${.4*a})`;ctx.lineWidth=4.5*k;ctx.stroke();ctx.strokeStyle=`hsla(${hh},100%,90%,${.95*a})`;ctx.lineWidth=1.8*k;ctx.stroke()}
+   for(let i=0;i<FINGER_BONES.length;i++){const[A,B]=FINGER_BONES[i],t=(now/420+i*.17)%1;drawGlow(Sprites.glowH(h+rb*i*14),p[A].x+(p[B].x-p[A].x)*t,p[A].y+(p[B].y-p[A].y)*t,12*k,a)}
+   for(let i=0;i<21;i++){const tip=i>0&&i%4===0,zk=clamp(1-p[i].z*4,.7,1.6);drawGlow(tip?Sprites.white:Sprites.glowH(h+rb*i*14),p[i].x,p[i].y,(tip?24:13)*k*zk,a);if(tip)drawGlow(Sprites.glowH(h),p[i].x,p[i].y,40*k*zk,a*.6)}
+   ctx.globalAlpha=1;ctx.lineWidth=1.4;
+   for(const i of TIPS){const pulse=(11+Math.sin(now/105+i)*3)*k,hh=h+rb*i*14;ctx.beginPath();ctx.arc(p[i].x,p[i].y,pulse,0,TAU);ctx.strokeStyle=`hsla(${hh},100%,85%,${.78*a})`;ctx.stroke();ctx.beginPath();ctx.arc(p[i].x,p[i].y,pulse+6*k,0,TAU);ctx.strokeStyle=`hsla(${hh},100%,75%,${.22*a})`;ctx.stroke()}
+   const pc=p[9],pr=(20+Math.sin(now/130)*4)*k;ctx.strokeStyle=`hsla(${h},100%,78%,${.45*a})`;ctx.beginPath();ctx.arc(pc.x,pc.y,pr,0,TAU);ctx.stroke();ctx.setLineDash([3,6]);ctx.beginPath();ctx.arc(pc.x,pc.y,pr+7*k,now/700,now/700+Math.PI*1.55);ctx.stroke();ctx.setLineDash([]);
+   if(s.trailLen>1)for(let j=0;j<5;j++){const tr=s.trails[j],n=s.trailLen,hh=h+rb*TIPS[j]*14;for(let m=1;m<n;m++){const i0=(s.trailHead-n+m+12)%12,i1=(s.trailHead-n+m+13)%12,f=m/n;ctx.beginPath();ctx.moveTo(tr[i0].x,tr[i0].y);ctx.lineTo(tr[i1].x,tr[i1].y);ctx.strokeStyle=`hsla(${hh},100%,75%,${f*.4*a})`;ctx.lineWidth=(1+f*3.5)*k;ctx.stroke()}}}
+  ctx.restore()}};
+
+/* ====================== Transisi antar efek ====================== */
+const Transition={flash:0,h:220,
+ trigger(effect,vis){this.h={thunder:205,love:330,laser:285,none:220}[effect];this.flash=effect==='none'?.12:.45;
+  const srcs=vis.length?vis.map(s=>s.palm):[{x:R.W/2,y:R.H/2}];
+  for(const c of srcs)for(let k=0;k<36;k++){const p=sparkle(c.x,c.y,Sprites.glowH(this.h+rand(-25,25)));if(!p)return;const a=k/36*TAU,sp=rand(150,420);p.vx=Math.cos(a)*sp-Math.sin(a)*sp*.6;p.vy=Math.sin(a)*sp+Math.cos(a)*sp*.6;p.drag=2.2;p.size=rand(8,18);p.life=p.max=rand(.5,1.1)}},
+ update(dt){this.flash*=Math.exp(-dt*5)},
+ draw(){if(this.flash<.01)return;ctx.save();ctx.globalCompositeOperation='lighter';ctx.fillStyle=`hsla(${this.h},100%,60%,${this.flash*.35})`;ctx.fillRect(0,0,R.W,R.H);ctx.restore()}};
+
+/* ====================== AnimationManager (loop render rAF) ====================== */
+const EFFECTS={thunder:Thunder,love:Love,laser:Laser};
+const GESTURE_EFFECT={heart:'love',bigheart:'love',rain:'thunder',rock:'laser'};
+const GESTURE_LABEL={none:'Tunjukkan gerakan tangan',heart:'Finger heart ♥',bigheart:'Two-hand heart ♥',rain:'Thumbs down • Badai petir ⚡',rock:'Rock / Metal • Laser club ✦'};
+const MODE_LABEL={thunder:'⚡ Badai Petir',love:'♥ Flying Love',laser:'✦ Laser Club'};
+const AnimationManager={raf:0,last:0,mode:'auto',target:'none',lastEffect:'none',lastGestureAt:-1e9,txt:'',hudT:0,
+ start(){this.last=performance.now();const loop=t=>{this.raf=requestAnimationFrame(loop);this.frame(t)};this.raf=requestAnimationFrame(loop)},
+ stop(){cancelAnimationFrame(this.raf);this.raf=0},
+ resolveTarget(now){if(this.mode!=='auto')return this.mode;const g=GR.stable;if(g!=='none'){this.lastEffect=GESTURE_EFFECT[g];this.lastGestureAt=now;return this.lastEffect}return now-this.lastGestureAt<500?this.lastEffect:'none'},
+ dominant(){let best='none',v=.15;for(const k in EFFECTS)if(EFFECTS[k].level>v){v=EFFECTS[k].level;best=k}return best},
+ frame(now){const raw=(now-this.last)/1000;this.last=now;const dt=clamp(raw,0,.05);
+  PM.update(raw);R.updateMap();LS.frame(now,dt);const vis=LS.visible();GR.update(now,LS.fresh(now));
+  const target=this.resolveTarget(now);if(target!==this.target){this.target=target;Transition.trigger(target,vis);if(EFFECTS[target])EFFECTS[target].activate(vis)}
+  for(const k in EFFECTS){const e=EFFECTS[k],on=k===this.target;e.level+=((on?1:0)-e.level)*ease(on?3.2:2.2,dt);if(e.level<.002)e.level=0}
+  Thunder.update(dt,vis);Love.update(dt,vis);Laser.update(dt,vis);PS.update(dt);Rings.update(dt);Transition.update(dt);
+  this.render(vis,now,dt);this.ui(now)},
+ render(vis,now,dt){ctx.globalCompositeOperation='source-over';ctx.globalAlpha=1;ctx.clearRect(0,0,R.W,R.H);
+  if(Thunder.level>.01)Thunder.drawBack();if(Love.level>.01)Love.drawBack();if(Laser.level>.01)Laser.drawBack();
+  HandSkeletonRenderer.draw(vis,now,dt,this.dominant());Rings.draw();
+  if(Thunder.level>.01||Thunder.bolts.length||Thunder.flash>.01)Thunder.drawFront(vis);if(Love.level>.01)Love.drawFront(vis,now);if(Laser.level>.01)Laser.drawFront(vis);
+  PS.draw();Transition.draw()},
+ ui(now){const txt=(this.mode==='auto'?'':MODE_LABEL[this.mode]+' • ')+GESTURE_LABEL[GR.stable];if(txt!==this.txt){this.txt=txt;statusEl.textContent=txt}
+  if(now-this.hudT>500){this.hudT=now;hudEl.textContent=`${Math.round(PM.fps)} FPS · deteksi ${Math.round(HT.detectFps)} · Q${Math.round(PM.quality*100)} · ${PS.n} partikel`}},
+ reset(){this.target='none';this.lastEffect='none';this.lastGestureAt=-1e9;this.txt='';for(const k in EFFECTS)EFFECTS[k].level=0}};
+const AM=AnimationManager;
+GR.onChange=g=>{const eff=GESTURE_EFFECT[g];if(!eff)return;const vis=LS.visible();if(AM.mode===eff||(AM.mode==='auto'&&AM.target===eff))EFFECTS[eff].trigger(vis)};
+
+/* ====================== Kontrol aplikasi ====================== */
+let running=false;
+async function startCamera(){if(running)return;startBtn.disabled=true;statusEl.textContent='Meminta izin kamera...';
+ try{await CameraManager.start()}catch(e){console.error(e);CameraManager.stop();statusEl.textContent='Gagal membuka kamera: '+cameraError(e);startBtn.disabled=false;return}
+ try{statusEl.textContent='Memuat model tangan...';await HT.init()}
+ catch(e){console.error(e);CameraManager.stop();statusEl.textContent='Kamera bisa dibuka, tetapi model tangan MediaPipe gagal dimuat. Periksa koneksi internet lalu coba lagi.';startBtn.disabled=false;return}
+ running=true;R.resize();HT.start();AM.start();stopBtn.disabled=false;switchBtn.disabled=false;hudEl.style.display='block';statusEl.textContent='Kamera aktif • Tunjukkan tangan'}
+function cameraError(e){const inFrame=window.top!==window.self;
+ switch(e.name){
+  case'Insecure':case'Unsupported':return e.message;
+  case'NotAllowedError':case'SecurityError':return inFrame?'Halaman sedang dibuka di dalam pratinjau/aplikasi lain yang memblokir kamera. Buka file ini langsung di Chrome (HTTPS/localhost).':'Izin kamera ditolak. Ketuk ikon gembok di address bar → Izin → Kamera → Izinkan, lalu muat ulang.';
+  case'NotFoundError':case'OverconstrainedError':return'Kamera tidak ditemukan di perangkat ini.';
+  case'NotReadableError':case'AbortError':return'Kamera sedang dipakai aplikasi lain (WhatsApp, Zoom, tab lain). Tutup aplikasi itu lalu coba lagi.';
+  default:return(e.name?e.name+': ':'')+(e.message||'periksa izin kamera')}}
+function stopCamera(){running=false;HT.stop();AM.stop();CameraManager.stop();LS.reset();GR.reset();PS.clear();Rings.clear();Thunder.reset();Transition.flash=0;AM.reset();
+ ctx.setTransform(R.d,0,0,R.d,0,0);ctx.clearRect(0,0,R.W,R.H);hudEl.style.display='none';statusEl.textContent='Kamera dimatikan';startBtn.disabled=false;stopBtn.disabled=true;switchBtn.disabled=true}
+async function switchCamera(){const was=running;stopCamera();CameraManager.facing=CameraManager.facing==='user'?'environment':'user';if(was)await startCamera()}
+document.querySelectorAll('.chip').forEach(b=>b.addEventListener('click',()=>{AM.mode=b.dataset.mode;document.querySelectorAll('.chip').forEach(c=>c.classList.toggle('on',c===b))}));
+startBtn.addEventListener('click',startCamera);stopBtn.addEventListener('click',stopCamera);switchBtn.addEventListener('click',switchCamera);addEventListener('pagehide',stopCamera);
+
+PM.init();Sprites.init();PS.init();Rings.init();Rain.init();Laser.init();R.resize();
+if('ResizeObserver' in window)new ResizeObserver(()=>R.resize()).observe(stage);else addEventListener('resize',()=>R.resize());
+</script>
+</body>
+</html>
